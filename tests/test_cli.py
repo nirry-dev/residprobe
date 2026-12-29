@@ -6,9 +6,12 @@ import contextlib
 import io
 import json
 import os
+from pathlib import Path
+import re
 import tempfile
 import unittest
 
+from residprobe import __version__
 from residprobe.cli import main
 from residprobe.recipes import build_recipe, save_recipe
 from tests._gguf_builder import TYPE_STRING, TYPE_UINT32, build_gguf_bytes
@@ -74,6 +77,25 @@ class TestCLI(unittest.TestCase):
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
                 rc_bad = main(["validate-recipe", path, "--expected-layers", "5"])
             self.assertEqual(rc_bad, 1)
+
+    def test_version_flag_and_metadata_parity(self) -> None:
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            with self.assertRaises(SystemExit) as ctx:
+                main(["--version"])
+        self.assertEqual(ctx.exception.code, 0)
+        self.assertIn(__version__, buf.getvalue())
+
+        repo_root = Path(__file__).resolve().parent.parent
+        pyproject_text = (repo_root / "pyproject.toml").read_text(encoding="utf-8")
+        citation_text = (repo_root / "CITATION.cff").read_text(encoding="utf-8")
+        pyproject_match = re.search(r'(?m)^version\s*=\s*"([^"]+)"', pyproject_text)
+        citation_match = re.search(r'(?m)^version:\s*["\']?([^"\'\r\n]+)["\']?', citation_text)
+        self.assertIsNotNone(pyproject_match)
+        self.assertIsNotNone(citation_match)
+        assert pyproject_match is not None and citation_match is not None
+        self.assertEqual(pyproject_match.group(1), __version__)
+        self.assertEqual(citation_match.group(1).strip(), __version__)
 
 
 if __name__ == "__main__":

@@ -10,6 +10,7 @@ from .gguf_arch import (
     parse_gguf_header,
 )
 from .recipes import (
+    CatalogValidationResult,
     KNOWN_ARCHITECTURES,
     REQUIRED_RECIPE_KEYS,
     RecipeValidationResult,
@@ -17,6 +18,7 @@ from .recipes import (
     load_recipe,
     save_recipe,
     validate_recipe,
+    validate_recipe_catalog,
     validate_recipe_file,
 )
 from .torch_hooks import (
@@ -26,10 +28,11 @@ from .torch_hooks import (
     torch_available,
 )
 
-__version__ = "0.1.0"
+__version__ = "0.1.1"
 
 __all__ = [
     "__version__",
+    "CatalogValidationResult",
     "GGUFArchitectureReport",
     "GGUFParseError",
     "KNOWN_ARCHITECTURES",
@@ -46,5 +49,6 @@ __all__ = [
     "save_recipe",
     "torch_available",
     "validate_recipe",
+    "validate_recipe_catalog",
     "validate_recipe_file",
 ]

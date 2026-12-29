@@ -4,6 +4,22 @@ All notable changes to `residprobe` are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project aims to
 follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.1] — 2026-12-29
+
+### Fixed
+- `residprobe.gguf_arch.inspect_gguf`: classify split GGUF continuation shards
+  (`split.no`/`split.count` without `general.architecture`) sparsely over their
+  present `blk.<N>.*` tensors (`architecture="split_shard"`), and classify
+  headerless diffusion/audio/vision GGUFs (empty metadata with non-`blk.`
+  tensors) as `architecture="non_llm"` instead of raising `GGUFParseError`.
+  Malformed headers missing `general.architecture` still fail closed.
+
+### Added
+- `residprobe.recipes.validate_recipe_catalog` (`CatalogValidationResult`) and
+  `residprobe validate-recipe --catalog` for validating multi-model
+  `steering-recipes.json` catalogs supporting both scalar `layerScale` +
+  `layers` and per-layer `layerScales` entries.
+
 ## [0.1.0] — 2026-12-29
 
 Initial release.
