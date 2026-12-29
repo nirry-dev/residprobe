@@ -293,6 +293,63 @@ class TestGGUFArch(unittest.TestCase):
         self.assertEqual(d["architecture"], "non_llm")
         self.assertFalse(d["is_split_shard"])
 
+    def test_non_seekable_stream_skips_large_array_and_string(self) -> None:
+        class _NonSeekableBytesIO(io.RawIOBase):
+            def __init__(self, data: bytes) -> None:
+                self._buf = io.BytesIO(data)
+
+            def readable(self) -> bool:
+                return True
+
+            def seekable(self) -> bool:
+                return False
+
+            def read(self, size: int = -1) -> bytes:
+                return self._buf.read(size)
+
+        big_tokens = [0] * 600
+        big_strings = ["tok"] * 520
+        meta = [
+            ("general.architecture", TYPE_STRING, "qwen3"),
+            ("qwen3.block_count", TYPE_UINT32, 1),
+            ("tokenizer.ggml.token_type", TYPE_ARRAY, (TYPE_UINT32, big_tokens)),
+            ("tokenizer.ggml.tokens", TYPE_ARRAY, (TYPE_STRING, big_strings)),
+        ]
+        raw = build_gguf_bytes(meta, ())
+        ver, parsed_meta, _ = parse_gguf_header(_NonSeekableBytesIO(raw))
+        self.assertEqual(ver, 3)
+        self.assertIsNone(parsed_meta["tokenizer.ggml.token_type"])
+        self.assertIsNone(parsed_meta["tokenizer.ggml.tokens"])
+
+    def test_truncated_skipped_string_rejected(self) -> None:
+        # Build a large string array (count > 512) whose first element claims 100 bytes
+        # but hits EOF immediately.
+        key = b"tokenizer.ggml.tokens"
+        raw = (
+            b"GGUF"
+            + struct.pack("<IQQ", 3, 0, 1)
+            + struct.pack("<Q", len(key))
+            + key
+            + struct.pack("<IIQ", TYPE_ARRAY, TYPE_STRING, 600)
+            + struct.pack("<Q", 100)
+            + b"short"
+        )
+        with self.assertRaises(GGUFParseError):
+            parse_gguf_header(io.BytesIO(raw))
+
+    def test_excessive_layer_count_rejected(self) -> None:
+        meta = [
+            ("general.architecture", TYPE_STRING, "qwen3"),
+            ("qwen3.block_count", TYPE_UINT32, 100_001),
+        ]
+        with self.assertRaises(GGUFParseError):
+            inspect_gguf(io.BytesIO(build_gguf_bytes(meta)))
+
+        tensors = [("blk.100000.attn_q.weight", (8, 8), 0, 0)]
+        meta_small = [("general.architecture", TYPE_STRING, "qwen3")]
+        with self.assertRaises(GGUFParseError):
+            inspect_gguf(io.BytesIO(build_gguf_bytes(meta_small, tensors)))
+
 
 if __name__ == "__main__":
     unittest.main()

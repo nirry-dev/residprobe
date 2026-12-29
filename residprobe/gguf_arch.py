@@ -53,6 +53,7 @@ _MAX_ARRAY_KEEP = 512
 _MAX_ARRAY_ELEMENTS = 16 * 1024 * 1024
 _MAX_TENSOR_DIMS = 16
 _MAX_HEADER_COUNT = 2_000_000
+_MAX_LAYERS = 100_000
 
 _BLK_RE = re.compile(r"^blk\.(\d+)\.(.+)$")
 
@@ -227,6 +228,32 @@ def _read_string(stream: BinaryIO, context: str, *, keep: bool = True) -> str:
         raise GGUFParseError(f"Invalid UTF-8 in {context}: {exc}") from exc
 
 
+def _discard_bytes(stream: BinaryIO, length: int, context: str) -> None:
+    """Advance *stream* by *length* bytes, verifying EOF bounds on all streams."""
+    if length < 0:
+        raise GGUFParseError(f"Negative skip length for {context}: {length}")
+    if length == 0:
+        return
+    if stream.seekable():
+        pos = stream.tell()
+        end = stream.seek(0, os.SEEK_END)
+        if pos + length > end:
+            raise GGUFParseError(
+                f"Unexpected EOF skipping {context} (needed {length} bytes)"
+            )
+        stream.seek(pos + length, os.SEEK_SET)
+        return
+    remaining = length
+    chunk_size = 65536
+    while remaining > 0:
+        chunk = stream.read(min(remaining, chunk_size))
+        if not chunk:
+            raise GGUFParseError(
+                f"Unexpected EOF skipping {context} (needed {length} bytes, {remaining} remaining)"
+            )
+        remaining -= len(chunk)
+
+
 def _skip_value(stream: BinaryIO, vtype: int, key: str, depth: int) -> None:
     """Skips a metadata value without retaining large payloads in memory."""
     if depth > 4:
@@ -239,7 +266,7 @@ def _skip_value(stream: BinaryIO, vtype: int, key: str, depth: int) -> None:
         length = _read_u64(stream, f"metadata[{key}] string length")
         if length > _MAX_STRING_BYTES:
             raise GGUFParseError(f"String too large in metadata[{key}]: {length}")
-        stream.seek(length, os.SEEK_CUR)
+        _discard_bytes(stream, length, f"string metadata[{key}]")
         return
     if vtype == _TYPE_ARRAY:
         elem_type = _read_u32(stream, f"metadata[{key}] array elem type")
@@ -248,15 +275,7 @@ def _skip_value(stream: BinaryIO, vtype: int, key: str, depth: int) -> None:
             raise GGUFParseError(f"Array count too large in metadata[{key}]: {count}")
         if elem_type in _SCALAR_FMT:
             _, size = _SCALAR_FMT[elem_type]
-            # Read/seek exact byte span and verify EOF on seekable streams.
-            total = count * size
-            pos = stream.tell()
-            end = stream.seek(0, os.SEEK_END)
-            if pos + total > end:
-                raise GGUFParseError(
-                    f"Unexpected EOF skipping array metadata[{key}] (needed {total} bytes)"
-                )
-            stream.seek(pos + total, os.SEEK_SET)
+            _discard_bytes(stream, count * size, f"array metadata[{key}]")
             return
         for _ in range(count):
             _skip_value(stream, elem_type, key, depth + 1)
@@ -281,14 +300,7 @@ def _read_value(stream: BinaryIO, vtype: int, key: str, depth: int = 0) -> Any:
             # Avoid holding large vocabularies/merges in RAM.
             if elem_type in _SCALAR_FMT:
                 _, size = _SCALAR_FMT[elem_type]
-                total = count * size
-                pos = stream.tell()
-                end = stream.seek(0, os.SEEK_END)
-                if pos + total > end:
-                    raise GGUFParseError(
-                        f"Unexpected EOF skipping large array metadata[{key}]"
-                    )
-                stream.seek(pos + total, os.SEEK_SET)
+                _discard_bytes(stream, count * size, f"large array metadata[{key}]")
             else:
                 for _ in range(count):
                     _skip_value(stream, elem_type, key, depth + 1)
@@ -533,9 +545,15 @@ def inspect_gguf(
     block_count = _as_optional_int(_meta_get(metadata, raw_arch, "block_count"))
     if block_count is not None and block_count < 0:
         raise GGUFParseError(f"Invalid negative block_count: {block_count}")
+    if block_count is not None and block_count > _MAX_LAYERS:
+        raise GGUFParseError(f"block_count exceeds safety limit ({_MAX_LAYERS}): {block_count}")
 
     if layer_tensors:
         inferred_count = max(layer_tensors.keys()) + 1
+        if inferred_count > _MAX_LAYERS:
+            raise GGUFParseError(
+                f"Inferred layer count exceeds safety limit ({_MAX_LAYERS}): {inferred_count}"
+            )
         layer_count = max(block_count or 0, inferred_count)
     else:
         layer_count = block_count or 0

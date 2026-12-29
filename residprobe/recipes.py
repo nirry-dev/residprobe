@@ -67,6 +67,16 @@ def _is_real_number(value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
+def _to_finite_float(value: Any) -> Optional[float]:
+    if not _is_real_number(value):
+        return None
+    try:
+        fv = float(value)
+    except OverflowError:
+        return None
+    return fv if math.isfinite(fv) else None
+
+
 def build_recipe(
     layer_norms: Union[Mapping[Union[int, str], float], Sequence[float]],
     *,
@@ -102,17 +112,17 @@ def build_recipe(
                 raise ValueError(f"Invalid layer key: {raw_key!r}")
             if idx < 0:
                 raise ValueError(f"Layer index must be non-negative: {idx}")
-            if not _is_real_number(raw_val) or not math.isfinite(float(raw_val)):
+            val = _to_finite_float(raw_val)
+            if val is None:
                 raise ValueError(f"Layer {idx} scale must be a finite number, got {raw_val!r}")
-            val = float(raw_val)
             if val <= 0.0:
                 raise ValueError(f"Layer {idx} scale must be > 0, got {val!r}")
             indexed[idx] = round(val, decimals)
     elif isinstance(layer_norms, Sequence) and not isinstance(layer_norms, (str, bytes)):
         for idx, raw_val in enumerate(layer_norms):
-            if not _is_real_number(raw_val) or not math.isfinite(float(raw_val)):
+            val = _to_finite_float(raw_val)
+            if val is None:
                 raise ValueError(f"Layer {idx} scale must be a finite number, got {raw_val!r}")
-            val = float(raw_val)
             if val <= 0.0:
                 raise ValueError(f"Layer {idx} scale must be > 0, got {val!r}")
             indexed[idx] = round(val, decimals)
@@ -205,8 +215,8 @@ def validate_recipe(
                 if not _is_real_number(v):
                     errors.append(f"layerScales[{k!r}] must be a number, got {type(v).__name__}")
                     continue
-                fv = float(v)
-                if not math.isfinite(fv):
+                fv = _to_finite_float(v)
+                if fv is None:
                     errors.append(f"layerScales[{k!r}] must be finite, got {v!r}")
                     continue
                 if not allow_non_positive and fv <= 0.0:
@@ -284,7 +294,7 @@ def validate_recipe_file(
             min_scale=None,
             max_scale=None,
         )
-    except json.JSONDecodeError as exc:
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
         return RecipeValidationResult(
             ok=False,
             errors=(f"invalid JSON in recipe file: {exc}",),
@@ -341,7 +351,7 @@ def validate_recipe_catalog(
                 entry_count=0,
                 entries=(),
             )
-        except json.JSONDecodeError as exc:
+        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
             return CatalogValidationResult(
                 ok=False,
                 errors=(f"invalid JSON in recipe catalog: {exc}",),
@@ -406,12 +416,12 @@ def validate_recipe_catalog(
                     )
                     continue
                 parsed_indices.append(int(k))
-                if not _is_real_number(v) or not math.isfinite(float(v)):
+                fv = _to_finite_float(v)
+                if fv is None:
                     errors.append(
                         f"[{label}] layerScales[{k!r}] must be a finite number, got {v!r}"
                     )
                     continue
-                fv = float(v)
                 if not allow_non_positive and fv <= 0.0:
                     errors.append(f"[{label}] layerScales[{k!r}] must be > 0, got {fv!r}")
             if require_contiguous and parsed_indices:
@@ -423,10 +433,11 @@ def validate_recipe_catalog(
                     )
 
         if has_scalar:
-            if not _is_real_number(raw_scalar) or not math.isfinite(float(raw_scalar)):
+            scalar_fv = _to_finite_float(raw_scalar)
+            if scalar_fv is None:
                 errors.append(f"[{label}] 'layerScale' must be a finite number, got {raw_scalar!r}")
-            elif not allow_non_positive and float(raw_scalar) <= 0.0:
-                errors.append(f"[{label}] 'layerScale' must be > 0, got {raw_scalar!r}")
+            elif not allow_non_positive and scalar_fv <= 0.0:
+                errors.append(f"[{label}] 'layerScale' must be > 0, got {scalar_fv!r}")
             if not isinstance(raw_layers, list) or not raw_layers:
                 errors.append(f"[{label}] scalar 'layerScale' requires a non-empty 'layers' list")
             else:

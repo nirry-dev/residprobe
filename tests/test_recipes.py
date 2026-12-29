@@ -154,6 +154,44 @@ class TestRecipes(unittest.TestCase):
         self.assertFalse(validate_recipe_catalog({}).ok)
         self.assertFalse(validate_recipe_catalog([]).ok)
 
+    def test_huge_int_scale_overflow_rejected(self) -> None:
+        huge = 10**400
+        recipe = {
+            "base": "m",
+            "layerScales": {"0": huge},
+            "layersFrom": "s",
+            "architecture": "dense",
+            "token_aggregation": "median_skip_token0",
+        }
+        res = validate_recipe(recipe)
+        self.assertFalse(res.ok)
+        self.assertTrue(any("finite" in e for e in res.errors))
+
+        with self.assertRaises(ValueError):
+            build_recipe([huge], base="m", layers_from="s")
+
+        from residprobe.recipes import validate_recipe_catalog
+
+        cat_res = validate_recipe_catalog({"m.gguf": {"layerScales": {"0": huge}}})
+        self.assertFalse(cat_res.ok)
+        cat_scalar = validate_recipe_catalog({"m.gguf": {"layerScale": huge, "layers": [0]}})
+        self.assertFalse(cat_scalar.ok)
+
+    def test_invalid_utf8_recipe_and_catalog_return_invalid_result(self) -> None:
+        from residprobe.recipes import validate_recipe_catalog
+
+        with tempfile.TemporaryDirectory() as tmp:
+            bad = os.path.join(tmp, "bad_utf8.json")
+            with open(bad, "wb") as fh:
+                fh.write(b"\xff\xfe\x00\x01")
+            res = validate_recipe_file(bad)
+            self.assertFalse(res.ok)
+            self.assertTrue(res.errors)
+
+            cat_res = validate_recipe_catalog(bad)
+            self.assertFalse(cat_res.ok)
+            self.assertTrue(cat_res.errors)
+
 
 if __name__ == "__main__":
     unittest.main()

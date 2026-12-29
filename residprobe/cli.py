@@ -7,6 +7,7 @@ import json
 import sys
 from typing import Optional, Sequence
 
+from . import __version__
 from .gguf_arch import GGUFParseError, inspect_gguf
 from .recipes import validate_recipe_catalog, validate_recipe_file
 
@@ -81,6 +82,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="residprobe",
         description="Inspect GGUF architectures and validate steering-recipes.json tables.",
+    )
+    parser.add_argument(
+        "-V",
+        "--version",
+        action="version",
+        version=f"residprobe {__version__}",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
