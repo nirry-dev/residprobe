@@ -301,3 +301,156 @@ def validate_recipe_file(
         require_contiguous=require_contiguous,
         allow_non_positive=allow_non_positive,
     )
+
+
+@dataclass(frozen=True)
+class CatalogValidationResult:
+    """Structured result returned by :func:`validate_recipe_catalog`."""
+
+    ok: bool
+    errors: Tuple[str, ...]
+    warnings: Tuple[str, ...]
+    entry_count: int
+    entries: Tuple[str, ...]
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "ok": self.ok,
+            "errors": list(self.errors),
+            "warnings": list(self.warnings),
+            "entry_count": self.entry_count,
+            "entries": list(self.entries),
+        }
+
+
+def validate_recipe_catalog(
+    catalog_or_path: Union[Mapping[str, Any], str, os.PathLike[str], Any],
+    *,
+    require_contiguous: bool = True,
+    allow_non_positive: bool = False,
+) -> CatalogValidationResult:
+    """Validate a multi-model ``steering-recipes.json`` catalog mapping model names to entries."""
+    if isinstance(catalog_or_path, (str, os.PathLike)):
+        try:
+            catalog = load_recipe(catalog_or_path)
+        except OSError as exc:
+            return CatalogValidationResult(
+                ok=False,
+                errors=(f"failed to read recipe catalog: {exc}",),
+                warnings=(),
+                entry_count=0,
+                entries=(),
+            )
+        except json.JSONDecodeError as exc:
+            return CatalogValidationResult(
+                ok=False,
+                errors=(f"invalid JSON in recipe catalog: {exc}",),
+                warnings=(),
+                entry_count=0,
+                entries=(),
+            )
+    else:
+        catalog = catalog_or_path
+
+    if not isinstance(catalog, Mapping):
+        return CatalogValidationResult(
+            ok=False,
+            errors=("recipe catalog must be a JSON object mapping model IDs to entries",),
+            warnings=(),
+            entry_count=0,
+            entries=(),
+        )
+
+    if not catalog:
+        return CatalogValidationResult(
+            ok=False,
+            errors=("recipe catalog must not be empty",),
+            warnings=(),
+            entry_count=0,
+            entries=(),
+        )
+
+    errors: list[str] = []
+    warnings: list[str] = []
+    entry_names: list[str] = []
+
+    for model_key, entry in catalog.items():
+        label = str(model_key)
+        entry_names.append(label)
+        if not isinstance(model_key, str) or not model_key.strip():
+            errors.append(f"catalog key {model_key!r} must be a non-empty string")
+        if not isinstance(entry, Mapping):
+            errors.append(f"[{label}] entry must be a JSON object")
+            continue
+
+        raw_scales = entry.get("layerScales")
+        raw_scalar = entry.get("layerScale")
+        raw_layers = entry.get("layers")
+
+        has_per_layer = isinstance(raw_scales, Mapping) and len(raw_scales) > 0
+        has_scalar = raw_scalar is not None
+
+        if not has_per_layer and not has_scalar:
+            errors.append(
+                f"[{label}] must provide either non-empty 'layerScales' map or scalar 'layerScale'"
+            )
+
+        if raw_scales is not None and not isinstance(raw_scales, Mapping):
+            errors.append(f"[{label}] 'layerScales' must be a JSON object")
+        elif has_per_layer:
+            parsed_indices: list[int] = []
+            for k, v in raw_scales.items():
+                if not isinstance(k, str) or not _CANONICAL_INT_RE.match(k):
+                    errors.append(
+                        f"[{label}] invalid layerScales key {k!r} (expected canonical integer string)"
+                    )
+                    continue
+                parsed_indices.append(int(k))
+                if not _is_real_number(v) or not math.isfinite(float(v)):
+                    errors.append(
+                        f"[{label}] layerScales[{k!r}] must be a finite number, got {v!r}"
+                    )
+                    continue
+                fv = float(v)
+                if not allow_non_positive and fv <= 0.0:
+                    errors.append(f"[{label}] layerScales[{k!r}] must be > 0, got {fv!r}")
+            if require_contiguous and parsed_indices:
+                sorted_idx = sorted(parsed_indices)
+                expected = list(range(len(sorted_idx)))
+                if sorted_idx != expected:
+                    errors.append(
+                        f"[{label}] layerScales keys must be contiguous 0..{len(sorted_idx) - 1}"
+                    )
+
+        if has_scalar:
+            if not _is_real_number(raw_scalar) or not math.isfinite(float(raw_scalar)):
+                errors.append(f"[{label}] 'layerScale' must be a finite number, got {raw_scalar!r}")
+            elif not allow_non_positive and float(raw_scalar) <= 0.0:
+                errors.append(f"[{label}] 'layerScale' must be > 0, got {raw_scalar!r}")
+            if not isinstance(raw_layers, list) or not raw_layers:
+                errors.append(f"[{label}] scalar 'layerScale' requires a non-empty 'layers' list")
+            else:
+                for lidx in raw_layers:
+                    if isinstance(lidx, bool) or not isinstance(lidx, int) or lidx < 0:
+                        errors.append(
+                            f"[{label}] 'layers' entries must be non-negative integers, got {lidx!r}"
+                        )
+
+        for opt_str in ("layersFrom", "architecture", "token_aggregation"):
+            if opt_str in entry and entry[opt_str] is not None:
+                val = entry[opt_str]
+                if not isinstance(val, str) or not val.strip():
+                    errors.append(f"[{label}] {opt_str!r} must be a non-empty string")
+        arch = entry.get("architecture")
+        if isinstance(arch, str) and arch.strip() and arch.strip() not in KNOWN_ARCHITECTURES:
+            warnings.append(
+                f"[{label}] architecture {arch!r} is not in canonical set {list(KNOWN_ARCHITECTURES)}"
+            )
+
+    return CatalogValidationResult(
+        ok=len(errors) == 0,
+        errors=tuple(errors),
+        warnings=tuple(warnings),
+        entry_count=len(entry_names),
+        entries=tuple(entry_names),
+    )

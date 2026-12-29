@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "residprobe"
-version = "0.1.0"
+version = "0.1.1"
 description = "Hybrid Gated-DeltaNet / Sparse MoE / Dense GGUF architecture inspector and PyTorch residual-stream activation hook extractor."
 readme = "README.md"
 requires-python = ">=3.9"

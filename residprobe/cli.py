@@ -8,7 +8,7 @@ import sys
 from typing import Optional, Sequence
 
 from .gguf_arch import GGUFParseError, inspect_gguf
-from .recipes import validate_recipe_file
+from .recipes import validate_recipe_catalog, validate_recipe_file
 
 
 def _cmd_inspect_gguf(args: argparse.Namespace) -> int:
@@ -41,6 +41,22 @@ def _cmd_inspect_gguf(args: argparse.Namespace) -> int:
 
 
 def _cmd_validate_recipe(args: argparse.Namespace) -> int:
+    if args.catalog:
+        cat_result = validate_recipe_catalog(
+            args.recipe,
+            require_contiguous=not args.allow_sparse,
+        )
+        if args.json:
+            print(json.dumps(cat_result.to_dict(), indent=2))
+        else:
+            status = "OK" if cat_result.ok else "INVALID"
+            print(f"{status}: {cat_result.entry_count} catalog entries")
+            for warning in cat_result.warnings:
+                print(f"warning: {warning}", file=sys.stderr)
+            for error in cat_result.errors:
+                print(f"error: {error}", file=sys.stderr)
+        return 0 if cat_result.ok else 1
+
     result = validate_recipe_file(
         args.recipe,
         expected_layers=args.expected_layers,
@@ -91,6 +107,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--allow-sparse",
         action="store_true",
         help="Allow non-contiguous layer indices in layerScales",
+    )
+    p_val.add_argument(
+        "--catalog",
+        action="store_true",
+        help="Validate a multi-model steering-recipes.json catalog file",
     )
     p_val.add_argument("--json", action="store_true", help="Emit JSON output")
     p_val.set_defaults(func=_cmd_validate_recipe)

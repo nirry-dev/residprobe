@@ -117,6 +117,43 @@ class TestRecipes(unittest.TestCase):
             self.assertFalse(validate_recipe_file(bad_path).ok)
             self.assertFalse(validate_recipe_file(os.path.join(tmp, "missing.json")).ok)
 
+    def test_validate_recipe_catalog_nirry_steering_schema(self) -> None:
+        from residprobe.recipes import validate_recipe_catalog
+
+        catalog = {
+            "example-scalar.gguf": {
+                "formula": "amount = dose * S / norm(W_down)",
+                "layerScale": 9.5,
+                "layers": [13, 14],
+                "note": "calibrated scalar",
+                "saved": 1793091041141,
+            },
+            "example-per-layer.gguf": {
+                "formula": "amount = dose * S / norm(W_down)",
+                "layerScale": None,
+                "layers": [],
+                "layerScales": {"0": 11.45, "1": 15.37},
+                "layersFrom": "synthetic-measurement",
+                "saved": 1793123353285,
+            },
+        }
+        res = validate_recipe_catalog(catalog)
+        self.assertTrue(res.ok, msg=str(res.errors))
+        self.assertEqual(res.entry_count, 2)
+        self.assertEqual(res.errors, ())
+
+        bad_catalog = {
+            "bad-scalar.gguf": {"layerScale": -1.0, "layers": [0]},
+            "empty-entry.gguf": {"note": "missing both scales"},
+        }
+        bad_res = validate_recipe_catalog(bad_catalog)
+        self.assertFalse(bad_res.ok)
+        self.assertEqual(bad_res.entry_count, 2)
+        self.assertGreaterEqual(len(bad_res.errors), 2)
+
+        self.assertFalse(validate_recipe_catalog({}).ok)
+        self.assertFalse(validate_recipe_catalog([]).ok)
+
 
 if __name__ == "__main__":
     unittest.main()

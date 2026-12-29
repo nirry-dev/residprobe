@@ -250,6 +250,49 @@ class TestGGUFArch(unittest.TestCase):
             ["linear_deltanet", "full_attn", "linear_deltanet"],
         )
 
+    def test_split_continuation_shard_classified_sparsely(self) -> None:
+        meta = [
+            ("split.no", TYPE_UINT32, 1),
+            ("split.count", TYPE_UINT32, 3),
+            ("split.tensors.count", TYPE_UINT32, 4),
+        ]
+        tensors = [
+            ("blk.36.ffn_gate_exps.weight", (2048, 512, 128), 0, 0),
+            ("blk.36.ffn_up_exps.weight", (2048, 512, 128), 0, 0),
+            ("blk.37.ssm_conv1d.weight", (4, 2048), 0, 0),
+            ("blk.37.ffn_down_exps.weight", (512, 2048, 128), 0, 0),
+        ]
+        report = inspect_gguf(io.BytesIO(build_gguf_bytes(meta, tensors)))
+        self.assertEqual(report.raw_architecture, "split_shard")
+        self.assertEqual(report.architecture, "split_shard")
+        self.assertTrue(report.is_split_shard)
+        self.assertEqual(report.split_index, 1)
+        self.assertEqual(report.split_count, 3)
+        self.assertTrue(report.is_sparse_moe)
+        self.assertTrue(report.is_hybrid_deltanet)
+        self.assertEqual(report.layer_count, 2)
+        self.assertEqual([layer.index for layer in report.layers], [36, 37])
+        self.assertEqual(report.layers[0].ffn_kind, "moe_ffn")
+        self.assertEqual(report.layers[1].attention_kind, "linear_deltanet")
+
+    def test_headerless_non_llm_diffusion_gguf_classified(self) -> None:
+        tensors = [
+            ("double_blocks.0.img_attn.proj.weight", (3072, 3072), 0, 0),
+            ("double_blocks.0.img_mlp.0.weight", (3072, 12288), 0, 0),
+        ]
+        report = inspect_gguf(io.BytesIO(build_gguf_bytes([], tensors)))
+        self.assertEqual(report.raw_architecture, "non_llm")
+        self.assertEqual(report.architecture, "non_llm")
+        self.assertFalse(report.is_split_shard)
+        self.assertFalse(report.is_hybrid_deltanet)
+        self.assertFalse(report.is_sparse_moe)
+        self.assertEqual(report.layer_count, 0)
+        self.assertEqual(report.layers, ())
+        self.assertEqual(report.tensor_count, 2)
+        d = report.to_dict()
+        self.assertEqual(d["architecture"], "non_llm")
+        self.assertFalse(d["is_split_shard"])
+
 
 if __name__ == "__main__":
     unittest.main()

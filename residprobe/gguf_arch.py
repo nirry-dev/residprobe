@@ -159,6 +159,9 @@ class GGUFArchitectureReport:
     tensor_count: int
     layers: Tuple[LayerInfo, ...]
     metadata_keys: Tuple[str, ...]
+    is_split_shard: bool = False
+    split_index: Optional[int] = None
+    split_count: Optional[int] = None
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -179,6 +182,9 @@ class GGUFArchitectureReport:
             "block_kind_counts": self._block_kind_counts(),
             "layers": [layer.to_dict() for layer in self.layers],
             "metadata_keys": list(self.metadata_keys),
+            "is_split_shard": self.is_split_shard,
+            "split_index": self.split_index,
+            "split_count": self.split_count,
         }
 
     def _block_kind_counts(self) -> Dict[str, int]:
@@ -435,18 +441,94 @@ def inspect_gguf(
     )
     version, metadata, tensors = parse_gguf_header(source)
 
-    raw_arch_val = metadata.get("general.architecture")
-    if not isinstance(raw_arch_val, str) or not raw_arch_val.strip():
-        raise GGUFParseError("Missing or invalid 'general.architecture' metadata key")
-    raw_arch = raw_arch_val.strip()
-    raw_arch_low = raw_arch.lower()
-
     layer_tensors: Dict[int, List[str]] = {}
     for name, _dims, _ttype, _offset in tensors:
         match = _BLK_RE.match(name)
         if match:
             idx = int(match.group(1))
             layer_tensors.setdefault(idx, []).append(match.group(2))
+
+    split_index = _as_optional_int(metadata.get("split.no"))
+    split_count = _as_optional_int(metadata.get("split.count"))
+    has_split_meta = split_index is not None or split_count is not None
+
+    raw_arch_val = metadata.get("general.architecture")
+    has_raw_arch = isinstance(raw_arch_val, str) and bool(raw_arch_val.strip())
+
+    if not has_raw_arch:
+        if has_split_meta:
+            raw_arch = "split_shard"
+            raw_arch_low = raw_arch
+            layers: List[LayerInfo] = []
+            for idx in sorted(layer_tensors.keys()):
+                suffixes = tuple(sorted(layer_tensors[idx]))
+                attn_kind = _classify_layer_attention(
+                    idx, suffixes, None, None, raw_arch_low
+                )
+                ffn_kind = _classify_layer_ffn(suffixes, None, raw_arch_low)
+                layers.append(
+                    LayerInfo(
+                        index=idx,
+                        attention_kind=attn_kind,
+                        ffn_kind=ffn_kind,
+                        tensor_names=suffixes,
+                    )
+                )
+            has_deltanet = any(layer.attention_kind == "linear_deltanet" for layer in layers)
+            has_moe = any(layer.ffn_kind == "moe_ffn" for layer in layers)
+            return GGUFArchitectureReport(
+                path=path_str,
+                gguf_version=version,
+                raw_architecture=raw_arch,
+                architecture="split_shard",
+                is_hybrid_deltanet=has_deltanet,
+                is_sparse_moe=has_moe,
+                layer_count=len(layers),
+                hidden_dim=None,
+                expert_count=None,
+                expert_used_count=None,
+                full_attn_interval=None,
+                head_count=None,
+                head_count_kv=None,
+                tensor_count=len(tensors),
+                layers=tuple(layers),
+                metadata_keys=tuple(sorted(metadata.keys())),
+                is_split_shard=True,
+                split_index=split_index,
+                split_count=split_count,
+            )
+
+        if len(metadata) == 0 and len(tensors) > 0 and not layer_tensors:
+            return GGUFArchitectureReport(
+                path=path_str,
+                gguf_version=version,
+                raw_architecture="non_llm",
+                architecture="non_llm",
+                is_hybrid_deltanet=False,
+                is_sparse_moe=False,
+                layer_count=0,
+                hidden_dim=None,
+                expert_count=None,
+                expert_used_count=None,
+                full_attn_interval=None,
+                head_count=None,
+                head_count_kv=None,
+                tensor_count=len(tensors),
+                layers=(),
+                metadata_keys=(),
+                is_split_shard=False,
+                split_index=None,
+                split_count=None,
+            )
+
+        raise GGUFParseError("Missing or invalid 'general.architecture' metadata key")
+
+    assert isinstance(raw_arch_val, str)
+    raw_arch = raw_arch_val.strip()
+    raw_arch_low = raw_arch.lower()
+    is_split_shard = (split_count is not None and split_count > 1) or (
+        split_index is not None and split_index > 0
+    )
 
     block_count = _as_optional_int(_meta_get(metadata, raw_arch, "block_count"))
     if block_count is not None and block_count < 0:
@@ -538,4 +620,7 @@ def inspect_gguf(
         tensor_count=len(tensors),
         layers=tuple(layers),
         metadata_keys=tuple(sorted(metadata.keys())),
+        is_split_shard=is_split_shard,
+        split_index=split_index,
+        split_count=split_count,
     )
